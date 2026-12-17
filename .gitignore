@@ -1,3 +1,6 @@
 node_modules/
 actions_log.jsonl
+coverage/
+.env
+*.log
 .DS_Store
