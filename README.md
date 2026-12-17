@@ -1,14 +1,6 @@
 # Alcovia AI Assistant — Backend Tool Layer
 
-A secure, deterministic backend service that connects Alcovia's AI assistant to internal program data for teens, parents, and coaches.
-
-The service exposes eight structured tools for retrieving student information, tracking progress, managing sessions, searching FAQs, and recording operational actions. It provides a controlled interface through which an AI agent can interact with internal systems without bypassing application-level permissions.
-
-## Overview
-
-AI assistants operating on internal business data need more than tool-calling capabilities. They need reliable execution, well-defined permissions, predictable responses, and safeguards against unauthorized access.
-
-This project implements that foundation through a lightweight Node.js service. Every tool request is validated, authorized, and executed against the supplied program datasets. Read operations expose only permitted information, while state-changing operations are persisted and auditable.
+A deterministic HTTP tool service connecting Alcovia's AI assistant to internal program data for teens, parents, and coaches across eight tools. Every request is schema-validated, authorized in code against caller relationships, and evaluated against `data/meta.json` (`now = 2026-12-21T10:00:00+05:30`).
 
 ## System Architecture
 
@@ -31,234 +23,57 @@ flowchart TD
 
 ## Available Tools
 
-The service exposes eight deterministic tools through a centralized registry.
-
 | Tool | Description |
 |---|---|
-| `list_students` | Lists students accessible to the caller. |
-| `get_roadmap` | Retrieves a student's roadmap and milestones. |
-| `list_sessions` | Retrieves past and upcoming sessions. |
-| `get_progress` | Retrieves progress records with optional date filters. |
-| `search_faqs` | Searches FAQs according to caller visibility. |
-| `reschedule_session` | Reschedules an eligible session after policy checks. |
-| `escalate_to_coach` | Records an escalation for the assigned coach. |
-| `log_feedback` | Records feedback associated with a student. |
+| `list_students` | Lists students accessible to the caller (optional `name` filter). |
+| `get_roadmap` | Retrieves goals and milestones for an authorized student. |
+| `list_sessions` | Lists `upcoming`, `past`, or all sessions sorted earliest-first. |
+| `get_progress` | Retrieves dated progress logs with optional inclusive `from`/`to` dates. |
+| `search_faqs` | Searches FAQs scoped by role visibility with recency priority. |
+| `reschedule_session` | Moves an eligible scheduled session after notice/break/limit checks. |
+| `escalate_to_coach` | Records an escalation task (`T-XXXX`) for the student's coach. |
+| `log_feedback` | Records student-scoped feedback (`FB-XXXX`) in the action log. |
 
-Tool descriptions and JSON input schemas are exposed through `GET /tools`, allowing an AI model to discover the available operations and their expected arguments.
+## Engineering Approach & Decisions
 
-## Engineering Approach
+- **Identity & Relationship Authorization:** `caller_id` must match the declared `role` (`teen` → `students.json`, `parent` → `parents.json`, `coach` → `coaches.json`; mismatches return `403 forbidden`). Student-scoped tools enforce `assertCanAccessStudent` (`teen` = self; `parent` = linked `student_ids`; `coach` = assigned `student_id`) before reading or mutating records.
+- **Data Isolation & Prompt-Injection Defense:** Responses project explicit contract fields—stripping student `phone`/`parent_ids`, progress `logged_by`, and session `mentor_id`/`internal_note` (neutralizing `S010` prompt-injection text and protecting `S012` private counselor notes). `audience: "internal"` FAQs (`F020`, `F021`) are restricted to `coach` callers.
+- **Validation & Discovery Parity:** Envelope and tool inputs use Zod `.strict()` schemas (`additionalProperties: false`); `GET /tools` exports `input_schema` directly via `z.toJSONSchema()`.
+- **Inconsistent Dataset Normalization:** Original `data/*.json` files remain untouched. On load, `S057` duplicates are deduplicated, `L010` (`st003`) and `DD/MM/YYYY` progress dates (`L006`, `L023`, `L042`) are normalized, `ST011` (`" aarav khanna"`) matches case-insensitively, `S007` (`Z` UTC) and `S008` are compared by epoch ms, stale `S006` (`scheduled` in past) classifies as `past`, cancelled `S009` is excluded from `upcoming`/`past`, `ST015` missing roadmap returns `404 not_found` only after auth, and newer FAQs (`F017`, `F018`) outrank superseded entries (`F002`, `F003`).
+- **Action Persistence & Trade-offs:** State-changing tools append to `actions_log.jsonl` under an async promise mutex before mutating memory (preventing partial writes and concurrency races) and replay on startup. `reschedule_session` enforces `F017` (≥12h notice, ≤3/month), blocks `Dec 30`–`Jan 3` IST winter break (`F016`), defaults offset-free datetimes to `+05:30`, and returns `needs_clarification` on date-only inputs. In-memory state + JSONL replay keeps setup zero-infra for single-process evaluation, trading off multi-instance sync. Unknown IDs (`ST999`) return `404 not_found`, while existing unlinked records return `403 forbidden`.
 
-### 1. Identity and relationship-based authorization
+## Project Structure & Stack
 
-Authorization is enforced in application code rather than delegated to the AI model.
-
-- **Teens:** Can access their own student records.
-- **Parents:** Can access only their linked children.
-- **Coaches:** Can access only their assigned students.
-
-Caller identity is verified against the corresponding dataset. Student-scoped operations independently enforce relationship-based access checks before retrieving or modifying protected records.
-
-### 2. Data isolation and privacy
-
-Tool responses use explicit data projections rather than returning raw dataset objects.
-
-Sensitive fields are excluded from responses, including student contact details, internal session notes, mentor identifiers, and internal progress metadata.
-
-Internal-only FAQs are restricted to authorized coach callers.
-
-The implementation also accounts for untrusted text embedded in operational records, including prompt-injection-like content.
-
-### 3. Validation and tool discovery
-
-Zod schemas validate request envelopes and individual tool arguments.
-
-Strict validation rejects unexpected fields and malformed inputs. The JSON schemas exposed through `GET /tools` are generated from the same validation definitions, keeping model-facing contracts aligned with runtime behavior.
-
-### 4. Deterministic data handling
-
-The supplied datasets contain inconsistencies that require normalization without modifying the original files.
-
-The implementation handles:
-
-- Whitespace and case inconsistencies in student names and identifiers.
-- Mixed progress date formats.
-- Duplicate session records.
-- Missing roadmap references.
-- Stale session statuses.
-- Timezone-aware session comparisons.
-- Superseded FAQ entries.
-
-All time-dependent decisions use the reference timestamp in `meta.json`, rather than the machine clock.
-
-### 5. Persistent and auditable actions
-
-Three operations modify application state:
-
-- `reschedule_session`
-- `escalate_to_coach`
-- `log_feedback`
-
-Successful actions are appended to `actions_log.jsonl`. An in-process asynchronous mutex serializes action writes, and the application replays the action log during startup to restore state.
-
-`POST /reset` restores the original dataset state and clears the action log.
-
-## Technology Stack
-
-| Component | Technology |
-|---|---|
-| Runtime | Node.js |
-| Language | JavaScript (ES Modules) |
-| HTTP framework | Express.js |
-| Validation | Zod |
-| Testing | Vitest |
-| API testing | Supertest |
-| Persistence | JSON / JSONL |
-| Architecture | Modular service and tool registry |
-
-## Project Structure
+**Stack:** Node.js LTS (ES Modules), Express 5, Zod 4, Vitest, Supertest, JSON/JSONL.
 
 ```text
-.
-├── data/
-│   ├── students.json
-│   ├── parents.json
-│   ├── coaches.json
-│   ├── roadmaps.json
-│   ├── sessions.json
-│   ├── progress_logs.json
-│   ├── faqs.json
-│   ├── meta.json
-│   └── sample_calls.json
-│
-├── src/
-│   ├── routes/
-│   ├── schemas/
-│   ├── services/
-│   ├── tools/
-│   ├── utils/
-│   ├── app.js
-│   └── server.js
-│
-├── tests/
-├── actions_log.jsonl          # Created at runtime
-├── ASSIGNMENT.md
-├── DATA_NOTES.md
-├── IMPLEMENTATION_PLAN.md
-├── package.json
-├── vitest.config.js
-└── README.md
+src/ (app.js, server.js, routes/, schemas/, services/, tools/, utils/) · data/ · tests/ · DATA_NOTES.md · IMPLEMENTATION_PLAN.md
 ```
 
 ## API Reference
 
-The service exposes three HTTP endpoints.
-
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/tools` | Discover available tools and input schemas. |
-| `POST` | `/tools/:tool_name` | Execute a registered tool. |
-| `POST` | `/reset` | Restore initial data and clear action history. |
-
-### Tool discovery
+| `GET` | `/tools` | Returns tool names, model-oriented descriptions, and JSON input schemas. |
+| `POST` | `/tools/:tool_name` | Executes a tool (`forbidden`, `not_found`, `invalid_request`, `needs_clarification`). |
+| `POST` | `/reset` | Restores seed datasets from `data/*.json` and clears `actions_log.jsonl`. |
 
 ```bash
-curl http://localhost:3000/tools
+curl -s http://localhost:3000/tools
+curl -s -X POST http://localhost:3000/tools/list_students -H "Content-Type: application/json" \
+  -d '{"caller_id":"P014","role":"parent","args":{}}'
+# -> {"ok":true,"data":{"students":[{"student_id":"ST014","name":"Kiara D'Souza","grade":9,"coach_id":"C02","status":"active"}]}}
+curl -s -X POST http://localhost:3000/reset
 ```
 
-Returns the registered tools with their descriptions and JSON input schemas.
-
-### Execute a tool
-
-```bash
-curl -X POST http://localhost:3000/tools/list_students \
-  -H "Content-Type: application/json" \
-  -d '{
-    "caller_id": "P014",
-    "role": "parent",
-    "args": {}
-  }'
-```
-
-Successful response:
-
-```json
-{
-  "ok": true,
-  "data": {}
-}
-```
-
-Error response:
-
-```json
-{
-  "ok": false,
-  "error": {
-    "code": "forbidden",
-    "message": "Access denied."
-  }
-}
-```
-
-Supported error codes include `forbidden`, `not_found`, `invalid_request`, and `needs_clarification`.
-
-### Reset application state
-
-```bash
-curl -X POST http://localhost:3000/reset
-```
-
-Restores the original dataset state and clears recorded actions.
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js LTS
-- npm
-
-### Installation
+## Setup & Testing
 
 ```bash
 git clone https://github.com/YasodharGubba05/Alcovia-Take-Home-Assignment.git
 cd Alcovia-Take-Home-Assignment
-npm install
+npm ci      # or npm install
+npm start   # Starts HTTP server at http://localhost:3000
+npm test    # Runs Vitest + Supertest suites
 ```
 
-### Run the service
-
-```bash
-npm start
-```
-
-The server starts at:
-
-`http://localhost:3000`
-
-### Run tests
-
-```bash
-npm test
-```
-
-The test suite uses Vitest and Supertest to verify tool behavior, authorization, data handling, API contracts, and state-changing operations.
-
-## Design Considerations
-
-| Decision | Rationale |
-|---|---|
-| In-memory state with JSONL replay | Provides lightweight persistence without requiring an external database. |
-| Centralized authorization | Keeps access-control rules consistent across tools. |
-| Strict schemas | Prevents unexpected arguments from reaching business logic. |
-| Explicit response projections | Minimizes exposure of internal and sensitive fields. |
-| Reference-time handling | Ensures deterministic behavior independent of the machine clock. |
-| Serialized action writes | Prevents concurrent operations from corrupting the action log. |
-
-The implementation is designed for the assignment's single-process evaluation environment. Multi-instance state synchronization and distributed persistence are intentionally outside its scope.
-
----
-
-**Supporting documentation**
-
-- [Dataset Investigation](DATA_NOTES.md)
-- [Implementation Plan and Authorization Matrix](IMPLEMENTATION_PLAN.md)
+Supporting docs: [Dataset Investigation](DATA_NOTES.md) · [Implementation Plan and Authorization Matrix](IMPLEMENTATION_PLAN.md)

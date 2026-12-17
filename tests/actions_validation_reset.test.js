@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/app.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -283,5 +283,121 @@ describe('Tool discovery, input validation, actions, persistence, and reset', ()
         },
       });
     expect(escAfterReset.body.data.task.task_id).toBe('T-0001');
+  });
+
+  it('handles reschedule boundaries (completed, past/short-notice/same target, offset-free IST, Jan 4 post-break)', async () => {
+    const completedRes = await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'ST001',
+        role: 'teen',
+        args: { session_id: 'S013', new_datetime: '2026-12-27T17:00:00+05:30' },
+      });
+    expect(completedRes.status).toBe(400);
+    expect(completedRes.body.error.code).toBe('invalid_request');
+
+    const pastTarget = await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'ST001',
+        role: 'teen',
+        args: { session_id: 'S001', new_datetime: '2026-12-20T10:00:00+05:30' },
+      });
+    expect(pastTarget.status).toBe(400);
+
+    const shortTarget = await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'ST001',
+        role: 'teen',
+        args: { session_id: 'S001', new_datetime: '2026-12-21T16:00:00+05:30' },
+      });
+    expect(shortTarget.status).toBe(400);
+
+    const sameTarget = await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'ST001',
+        role: 'teen',
+        args: { session_id: 'S001', new_datetime: '2026-12-22T18:00:00+05:30' },
+      });
+    expect(sameTarget.status).toBe(400);
+
+    const jan3Break = await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'ST001',
+        role: 'teen',
+        args: { session_id: 'S001', new_datetime: '2027-01-03T18:00:00+05:30' },
+      });
+    expect(jan3Break.status).toBe(400);
+
+    // Offset-free datetime defaults to Asia/Kolkata (+05:30) and Jan 4 is allowed
+    const validNaive = await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'ST001',
+        role: 'teen',
+        args: { session_id: 'S001', new_datetime: '2027-01-04T18:00:00' },
+      });
+    expect(validNaive.status).toBe(200);
+    expect(validNaive.body.data.session.start).toBe('2027-01-04T18:00:00+05:30');
+  });
+
+  it('replays actions_log.jsonl across an application restart', async () => {
+    await request(app)
+      .post('/tools/reschedule_session')
+      .send({
+        caller_id: 'P014',
+        role: 'parent',
+        args: { session_id: 'S005', new_datetime: '2026-12-28T17:30:00+05:30' },
+      });
+    await request(app)
+      .post('/tools/escalate_to_coach')
+      .send({
+        caller_id: 'P009',
+        role: 'parent',
+        args: { student_id: 'ST009', reason: 'mentor_change', summary: 'Evening preferred.' },
+      });
+    await request(app)
+      .post('/tools/log_feedback')
+      .send({
+        caller_id: 'ST010',
+        role: 'teen',
+        args: { student_id: 'ST010', text: 'Great session!' },
+      });
+
+    // Simulate process restart by clearing module cache and re-importing app
+    vi.resetModules();
+    const { default: restartedApp } = await import('../src/app.js');
+
+    const sessionsRes = await request(restartedApp)
+      .post('/tools/list_sessions')
+      .send({ caller_id: 'P014', role: 'parent', args: { student_id: 'ST014', status: 'upcoming' } });
+    expect(sessionsRes.status).toBe(200);
+    const s005 = sessionsRes.body.data.sessions.find((s) => s.session_id === 'S005');
+    expect(s005.start).toBe('2026-12-28T17:30:00+05:30');
+
+    const nextEsc = await request(restartedApp)
+      .post('/tools/escalate_to_coach')
+      .send({
+        caller_id: 'P009',
+        role: 'parent',
+        args: { student_id: 'ST009', reason: 'other', summary: 'Follow up.' },
+      });
+    expect(nextEsc.status).toBe(200);
+    expect(nextEsc.body.data.task.task_id).toBe('T-0002');
+
+    const nextFb = await request(restartedApp)
+      .post('/tools/log_feedback')
+      .send({
+        caller_id: 'ST010',
+        role: 'teen',
+        args: { student_id: 'ST010', text: 'Second note.' },
+      });
+    expect(nextFb.status).toBe(200);
+    expect(nextFb.body.data.feedback.feedback_id).toBe('FB-0002');
+
+    await request(restartedApp).post('/reset');
   });
 });

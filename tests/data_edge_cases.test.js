@@ -120,6 +120,26 @@ describe('Dataset anomalies and temporal edge cases', () => {
       });
     expect(emptyRangeRes.status).toBe(200);
     expect(emptyRangeRes.body.data.entries).toEqual([]);
+
+    // Single-bound filters and exact single-day inclusive match
+    const fromOnly = await request(app)
+      .post('/tools/get_progress')
+      .send({ caller_id: 'ST003', role: 'teen', args: { student_id: 'ST003', from: '2026-11-07' } });
+    expect(fromOnly.body.data.entries.map((e) => e.log_id)).toEqual(['L011', 'L012']);
+
+    const toOnly = await request(app)
+      .post('/tools/get_progress')
+      .send({ caller_id: 'ST003', role: 'teen', args: { student_id: 'ST003', to: '2026-11-06' } });
+    expect(toOnly.body.data.entries.map((e) => e.log_id)).toEqual(['L010', 'L009']);
+
+    const exactDay = await request(app)
+      .post('/tools/get_progress')
+      .send({
+        caller_id: 'ST003',
+        role: 'teen',
+        args: { student_id: 'ST003', from: '2026-11-06', to: '2026-11-06' },
+      });
+    expect(exactDay.body.data.entries.map((e) => e.log_id)).toEqual(['L009']);
   });
 
   it('ranks newer contradictory FAQs first and returns empty results when unmatched', async () => {

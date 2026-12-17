@@ -117,6 +117,15 @@ describe('Authorization and privacy enforcement', () => {
         },
       },
       {
+        label: 'unauthorized caller passing date-only datetime to reschedule_session',
+        tool: 'reschedule_session',
+        body: {
+          caller_id: 'P001',
+          role: 'parent',
+          args: { session_id: 'S005', new_datetime: '2026-12-28' },
+        },
+      },
+      {
         label: 'teen escalating for another student',
         tool: 'escalate_to_coach',
         body: {

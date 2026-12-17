@@ -18,8 +18,6 @@ const MIN_NOTICE_HOURS = 12;
 const MAX_RESCHEDULES_PER_MONTH = 3;
 
 export async function rescheduleSessionHandler({ caller, args }) {
-  const newDt = parseIsoDateTime(args.new_datetime, { requireTime: true });
-
   return withActionLock(async () => {
     const store = getStore();
     const session = store.sessionsById.get(args.session_id);
@@ -32,6 +30,7 @@ export async function rescheduleSessionHandler({ caller, args }) {
     }
 
     const student = assertCanAccessStudent(caller, session.student_id);
+    const newDt = parseIsoDateTime(args.new_datetime, { requireTime: true });
     const nowMs = store.meta.nowMs;
 
     if (session.status !== 'scheduled') {
