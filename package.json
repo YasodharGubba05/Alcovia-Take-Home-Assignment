@@ -1,0 +1,19 @@
+{
+  "name": "alcovia-tool-layer",
+  "version": "1.0.0",
+  "description": "Backend tool layer for Alcovia's AI assistant",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "supertest": "^7.1.0",
+    "vitest": "^3.2.0"
+  }
+}
